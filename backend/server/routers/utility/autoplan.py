@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from algorithms.autoplanning import autoplan, terms_between
+from algorithms.autoplanning import AutoplanInfeasibleError, AutoplanSolverError, autoplan, terms_between
 from algorithms.objects.user import User
 from server.routers.model import ProgramTime, Storage
 from server.routers.utility.common import get_course_details, get_course_object, get_multiterm_instance_count
@@ -126,8 +126,13 @@ def solve_and_apply_autoplan(
             program_time.endTime,
             program_time.uocMax,
         )
-    except ValueError as err:
+    except AutoplanInfeasibleError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
+    except AutoplanSolverError as err:
+        raise HTTPException(
+            status_code=500,
+            detail='Autoplan ran into an internal error. Please try again, and report it if it keeps happening.',
+        ) from err
 
     apply_autoplan_to_storage(user, solved)
 

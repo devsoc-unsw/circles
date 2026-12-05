@@ -162,3 +162,34 @@ def test_autoplanning_places_comp3121_before_comp4128():
     comp4128_term = _find_course_term_index(planner_years, 'COMP4128')
 
     assert comp3121_term < comp4128_term
+
+
+def test_autoplanning_infeasible_names_the_problem_course():
+    clear()
+    token = get_token()
+    headers = get_token_headers(token)
+
+    import_res = requests.put('http://127.0.0.1:8000/user/import', json={
+        "degree": {"programCode": "3778", "specs": ["COMPA1"]},
+        "courses": {"COMP1511": {"mark": None, "ignoreFromProgression": False}},
+        "planner": {
+            "years": [{"T0": [], "T1": [], "T2": [], "T3": []}],
+            "unplanned": ["COMP1511"],
+            "startYear": 2020,
+            "isSummerEnabled": False,
+            "lockedTerms": {}
+        },
+        "settings": {"showMarks": True, "hiddenYears": []}
+    }, headers=headers)
+    assert import_res.status_code == 200
+
+    # Summer is off, so nothing fits by 2020 T0.
+    autoplan_res = requests.post(
+        'http://127.0.0.1:8000/planner/autoplan',
+        json={'endTime': [2020, 0]},
+        headers=headers,
+    )
+    assert autoplan_res.status_code == 400
+    detail = autoplan_res.json()['detail']
+    assert 'COMP1511' in detail
+    assert 'Error code' not in detail

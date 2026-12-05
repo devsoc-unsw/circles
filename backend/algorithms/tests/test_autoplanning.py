@@ -1,6 +1,6 @@
 from typing import Optional
 from pytest import raises
-from algorithms.autoplanning import autoplan, terms_between
+from algorithms.autoplanning import AutoplanInfeasibleError, autoplan, diagnose_infeasibility, terms_between
 from algorithms.create import create_condition
 from algorithms.objects.course import Course
 from algorithms.objects.user import User
@@ -116,8 +116,79 @@ def test_comp4128_requires_comp3121_ordering_when_no_comp3821():
     placements = {course_name: term for course_name, term in results}
     assert terms_between((2026, 0), placements[prereq_code]) < terms_between((2026, 0), placements[target_code])
 
+NO_USER = User({"program": "3778", "specialisations": ["COMPA1"], "courses": {}})
+ALL_TERMS = {2020: [1, 2, 3], 2021: [1, 2, 3]}
+NO_SUMMER = [0, 20, 20, 20, 0, 20, 20, 20]
+
+
+def make_course(code: str, terms: dict[int, list[int]], uoc: int = 6, locked: Optional[tuple[int, int]] = None) -> Course:
+    return Course(code, CONDITIONS["COMP1511"], 65, uoc, terms, locked)
+
+
+def test_diagnose_feasible_plan_has_no_problems():
+    courses = [make_course("COMP1511", ALL_TERMS), make_course("COMP1521", ALL_TERMS, locked=(2020, 2))]
+    assert diagnose_infeasibility(courses, (2020, 0), (2021, 3), NO_SUMMER) == []
+
+
+def test_diagnose_course_not_offered_before_end_term():
+    courses = [make_course("COMP1511", ALL_TERMS), make_course("COMP4141", {2022: [1]}), make_course("COMP6841", {})]
+    assert diagnose_infeasibility(courses, (2020, 0), (2021, 3), NO_SUMMER) == [
+        "COMP4141 and COMP6841 are not offered in any term up to 2021 T3."
+    ]
+
+
+def test_diagnose_course_only_offered_in_closed_summer_term():
+    courses = [make_course("GENS1234", {2020: [0], 2021: [0]})]
+    assert diagnose_infeasibility(courses, (2020, 0), (2021, 3), NO_SUMMER) == [
+        "GENS1234 is only offered in terms with no room (often Summer term while it is turned off)."
+    ]
+
+
+def test_diagnose_multiterm_course_named_once():
+    courses = [make_course("ENGG2600", {2022: [1]}, uoc=2) for _ in range(3)]
+    assert diagnose_infeasibility(courses, (2020, 0), (2021, 3), NO_SUMMER) == [
+        "ENGG2600 is not offered in any term up to 2021 T3."
+    ]
+
+
+def test_diagnose_too_much_uoc():
+    courses = [make_course(f"COMP{1000 + i}", ALL_TERMS) for i in range(5)]
+    assert diagnose_infeasibility(courses, (2020, 0), (2020, 1), [0, 20]) == [
+        "There are 30 UOC of courses to fit but only 20 UOC of room up to 2020 T1."
+    ]
+
+
+def test_diagnose_planned_term_over_limit():
+    courses = [make_course("COMP1511", ALL_TERMS, locked=(2021, 0))]
+    assert diagnose_infeasibility(courses, (2020, 0), (2021, 3), NO_SUMMER) == [
+        "2021 T0 already has 6 UOC planned but its limit is 0 UOC. (Summer term is turned off.)"
+    ]
+
+
+def test_diagnose_planned_course_after_end_term():
+    courses = [make_course("COMP1511", ALL_TERMS), make_course("COMP2521", ALL_TERMS, locked=(2021, 2))]
+    problems = diagnose_infeasibility(courses, (2020, 0), (2020, 3), NO_SUMMER[:4])
+    assert problems[0] == "COMP2521 is already planned after 2020 T3. Choose a later end term or move them earlier."
+
+
+def test_autoplan_reports_diagnosis():
+    with raises(AutoplanInfeasibleError, match="COMP4141 is not offered in any term up to 2021 T3"):
+        autoplan([make_course("COMP4141", {2022: [1]})], NO_USER, (2020, 0), (2021, 3), NO_SUMMER)
+
+
+def test_autoplan_solver_infeasible_message_is_readable():
+    # passes every pre-check, but the prerequisite (MATH1141) is never planned
+    with raises(AutoplanInfeasibleError) as err:
+        autoplan(
+            [Course("MATH1241", CONDITIONS["MATH1241"], 65, 6, {2020: [1, 3], 2021: [1, 3]})],
+            NO_USER, (2020, 0), (2021, 3), NO_SUMMER,
+        )
+    assert "can't all fit by 2021 T3" in str(err.value)
+    assert "Error code" not in str(err.value)
+
+
 def test_infeasable():
-    with raises(Exception):
+    with raises(AutoplanInfeasibleError):
         # no terms have space
         autoplan(
             [Course("MATH1141", CONDITIONS["MATH1141"], 65, 6, {2020: [1, 3], 2021: [1, 3], 2022: [1, 3]}),],
@@ -132,7 +203,7 @@ def test_infeasable():
                 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ]
         )
-    with raises(Exception):
+    with raises(AutoplanInfeasibleError):
         # never did prereq
         autoplan(
             [Course("MATH1241", CONDITIONS["MATH1241"], 65, 6, {2020: [1, 3], 2021: [1, 3], 2022: [1, 3]}),],

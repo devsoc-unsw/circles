@@ -22,6 +22,98 @@ def map_course_to_var(course: Course, variables: list[cp_model.IntVar]):
 def convert_to_term_year(number: int, start: Tuple[int, int]):
     return (number // 4 + start[0], number % 4 + start[1])
 
+
+class AutoplanInfeasibleError(ValueError):
+    """The user's courses cannot fit the requested terms. The message is user-facing."""
+
+
+class AutoplanSolverError(RuntimeError):
+    """The solver failed for a reason that is not the user's fault (a bug in the model)."""
+
+
+def _term_label(number: int, start: Tuple[int, int]) -> str:
+    year, term = convert_to_term_year(number, start)
+    return f"{year} T{term}"
+
+
+def _join(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _is_are(items: list[str]) -> str:
+    return "is" if len(items) == 1 else "are"
+
+
+def diagnose_infeasibility(courses: list[Course], start: Tuple[int, int], end: Tuple[int, int], uoc_max: list[int]) -> list[str]:
+    """
+    Cheap checks for the common reasons a plan cannot exist, run before the solver.
+    Returns user-facing sentences that name the courses and terms involved; empty if none apply.
+    """
+    # pylint: disable=too-many-locals
+    problems: list[str] = []
+    last_index = terms_between(start, end)
+    end_label = _term_label(last_index, start)
+
+    def capacity(index: int) -> int:
+        return uoc_max[index] if 0 <= index < len(uoc_max) else 0
+
+    def locked_index(course: Course) -> int:
+        return course.term_domain(start, end)[0][0]
+
+    locked = [course for course in courses if course.locked is not None]
+    unlocked = [course for course in courses if course.locked is None]
+
+    # 1. planned (locked) courses that sit outside the planning window
+    out_of_range = sorted({course.name for course in locked if not 0 <= locked_index(course) <= last_index})
+    if out_of_range:
+        problems.append(
+            f"{_join(out_of_range)} {_is_are(out_of_range)} already planned after {end_label}. "
+            "Choose a later end term or move them earlier."
+        )
+
+    # 2. terms already over their limit because of planned courses
+    locked_uoc: dict[int, int] = {}
+    for course in locked:
+        locked_uoc[locked_index(course)] = locked_uoc.get(locked_index(course), 0) + course.uoc
+    for index, uoc in sorted(locked_uoc.items()):
+        if 0 <= index <= last_index and uoc > capacity(index):
+            summer_off = " (Summer term is turned off.)" if capacity(index) == 0 and index % 4 == 0 else ""
+            problems.append(
+                f"{_term_label(index, start)} already has {uoc} UOC planned "
+                f"but its limit is {capacity(index)} UOC.{summer_off}"
+            )
+
+    # 3. unplanned courses with no usable offering before the end term
+    not_offered: list[str] = []
+    no_room: list[str] = []
+    for course in unlocked:
+        if course.name in not_offered or course.name in no_room:
+            continue  # multiterm courses appear more than once
+        offerings = [low for low, _ in course.term_domain(start, end)]
+        if not offerings:
+            not_offered.append(course.name)
+        elif all(capacity(index) < course.uoc for index in offerings):
+            no_room.append(course.name)
+    if not_offered:
+        problems.append(f"{_join(not_offered)} {_is_are(not_offered)} not offered in any term up to {end_label}.")
+    if no_room:
+        problems.append(
+            f"{_join(no_room)} {_is_are(no_room)} only offered in terms with no room "
+            "(often Summer term while it is turned off)."
+        )
+
+    # 4. not enough total UOC capacity
+    total_uoc = sum(course.uoc for course in courses)
+    total_capacity = sum(capacity(index) for index in range(last_index + 1))
+    if total_uoc > total_capacity:
+        problems.append(
+            f"There are {total_uoc} UOC of courses to fit but only {total_capacity} UOC of room up to {end_label}."
+        )
+
+    return problems
+
 def autoplan(courses: list[Course], user: User, start: Tuple[int, int], end: Tuple[int, int], uoc_max: list[int]) -> list[Tuple[str, Tuple[int, int]]]:
     """
     given a list of courses, we will fill our terms in a valid ordering.
@@ -33,6 +125,10 @@ def autoplan(courses: list[Course], user: User, start: Tuple[int, int], end: Tup
         - the prerequisites are respected.
     """
     # pylint: disable=too-many-locals
+    problems = diagnose_infeasibility(courses, start, end, uoc_max)
+    if problems:
+        raise AutoplanInfeasibleError(" ".join(problems))
+
     model = cp_model.CpModel()
     # 1. enforces terms
     variables = [model.new_int_var_from_domain(cp_model.Domain.from_intervals(course.term_domain(start, end)), course.name) for course in courses]
@@ -77,8 +173,14 @@ def autoplan(courses: list[Course], user: User, start: Tuple[int, int], end: Tup
         )
     solver = cp_model.CpSolver()
     status = solver.solve(model)
-    if status in [cp_model.MODEL_INVALID, cp_model.INFEASIBLE]:
-        raise ValueError(f'your courses are impossible to put in these terms! Error code: {status}')
+    if status == cp_model.INFEASIBLE:
+        raise AutoplanInfeasibleError(
+            f"Your unplanned courses can't all fit by {_term_label(terms_between(start, end), start)} "
+            "once prerequisites, term offerings and per-term UOC limits are taken into account. "
+            "Try a later end term, turning on Summer term, or moving some planned courses."
+        )
+    if status not in [cp_model.OPTIMAL, cp_model.FEASIBLE]:
+        raise AutoplanSolverError(f"autoplan solver returned {solver.status_name(status)}")
     return [(variable.name, convert_to_term_year(solver.value(variable), start)) for variable in variables]
 
 
