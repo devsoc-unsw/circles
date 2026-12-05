@@ -1,6 +1,6 @@
 from typing import Optional
 from pytest import raises
-from algorithms.autoplanning import AutoplanInfeasibleError, autoplan, diagnose_infeasibility, terms_between
+from algorithms.autoplanning import AutoplanInfeasibleError, autoplan, diagnose_infeasibility, diagnose_prerequisites, terms_between
 from algorithms.create import create_condition
 from algorithms.objects.course import Course
 from algorithms.objects.user import User
@@ -177,14 +177,83 @@ def test_autoplan_reports_diagnosis():
 
 
 def test_autoplan_solver_infeasible_message_is_readable():
-    # passes every pre-check, but the prerequisite (MATH1141) is never planned
+    # passes every pre-check, but COMP1511 is only offered after the only COMP2521 offering
     with raises(AutoplanInfeasibleError) as err:
         autoplan(
-            [Course("MATH1241", CONDITIONS["MATH1241"], 65, 6, {2020: [1, 3], 2021: [1, 3]})],
+            [
+                Course("COMP1511", CONDITIONS["COMP1511"], 65, 6, {2021: [3]}),
+                Course("COMP2521", CONDITIONS["COMP2521"], 65, 6, {2020: [1]}),
+            ],
             NO_USER, (2020, 0), (2021, 3), NO_SUMMER,
         )
     assert "can't all fit by 2021 T3" in str(err.value)
     assert "Error code" not in str(err.value)
+
+
+def real_course(code: str, locked: Optional[tuple[int, int]] = None) -> Course:
+    return Course(code, CONDITIONS[code], 65, 6, ALL_TERMS, locked)
+
+
+def test_prerequisites_capstone_without_enough_uoc():
+    courses = [real_course(code) for code in ["COMP1511", "COMP1531", "COMP2521", "COMP3900"]]
+    assert diagnose_prerequisites(courses, NO_USER) == [
+        "COMP3900's prerequisites can't be met by your plan: it needs 102 UOC completed first "
+        "(the rest of your plan has 18 UOC). Add more courses to your planner, or unplan COMP3900."
+    ]
+
+
+def test_prerequisites_capstone_lists_every_missing_part():
+    assert diagnose_prerequisites([real_course("COMP3900")], NO_USER) == [
+        "COMP3900's prerequisites can't be met by your plan: it needs COMP1531, either COMP2521 or COMP1927, "
+        "and 102 UOC completed first (the rest of your plan has 0 UOC). "
+        "Add more courses to your planner, or unplan COMP3900."
+    ]
+
+
+def test_prerequisites_capstone_met_by_a_full_plan():
+    fillers = [real_course(code) for code in [
+        "COMP1511", "COMP1521", "COMP1531", "COMP2521", "COMP2511", "COMP3121", "MATH1081", "MATH1131",
+        "MATH1231", "COMP3311", "COMP3331", "COMP3231", "COMP6841", "COMP3141", "COMP3411", "COMP6080", "COMP9417",
+    ]]
+    assert sum(course.uoc for course in fillers) >= 102
+    assert diagnose_prerequisites([*fillers, real_course("COMP3900")], NO_USER) == []
+
+
+def test_prerequisites_wrong_program():
+    commerce = User({"program": "3502", "specialisations": [], "courses": {}})
+    courses = [real_course(code) for code in ["COMP1511", "COMP1531", "COMP2521", "COMP3900"]]
+    assert diagnose_prerequisites(courses, commerce) == [
+        "COMP3900's prerequisites can't be met by your plan: it needs enrolment in a COMP program "
+        "and 102 UOC completed first (the rest of your plan has 18 UOC). "
+        "Add more courses to your planner, or unplan COMP3900."
+    ]
+
+
+def test_prerequisites_uoc_in_a_category():
+    courses = [real_course("COMP4920"), real_course("MATH1131"), real_course("MATH1231")]
+    assert diagnose_prerequisites(courses, NO_USER) == [
+        "COMP4920's prerequisites can't be met by your plan: it needs 18 UOC in COMP courses completed first "
+        "(the rest of your plan has 0 UOC in COMP courses). Add more courses to your planner, or unplan COMP4920."
+    ]
+
+
+def test_prerequisites_alternatives():
+    assert diagnose_prerequisites([real_course("MATH1231")], NO_USER) == [
+        "MATH1231's prerequisites can't be met by your plan: it needs one of MATH1131, MATH1141 or DPST1013. "
+        "Add more courses to your planner, or unplan MATH1231."
+    ]
+    assert diagnose_prerequisites([real_course("MATH1131"), real_course("MATH1231")], NO_USER) == []
+
+
+def test_prerequisites_skip_planned_courses():
+    # the solver doesn't re-check prerequisites of courses the user already placed
+    assert diagnose_prerequisites([real_course("COMP3900", locked=(2020, 1))], NO_USER) == []
+
+
+def test_autoplan_reports_capstone_prerequisites():
+    courses = [real_course(code) for code in ["COMP1511", "COMP1531", "COMP2521", "COMP3900"]]
+    with raises(AutoplanInfeasibleError, match="COMP3900's prerequisites can't be met by your plan"):
+        autoplan(courses, NO_USER, (2020, 0), (2021, 3), NO_SUMMER)
 
 
 def test_infeasable():

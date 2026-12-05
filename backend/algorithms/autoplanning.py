@@ -1,8 +1,21 @@
 """ an autoplanning solver which takes in courses and spits a plan """
+import copy
+import re
 from pprint import pprint
-from typing import Tuple
+from typing import Optional, Tuple
 
+from algorithms.objects.conditions import (
+    CompositeCondition,
+    Condition,
+    CoreqCourseCondition,
+    CourseCondition,
+    ProgramCondition,
+    ProgramTypeCondition,
+    SpecialisationCondition,
+    UOCCondition,
+)
 from algorithms.objects.course import Course
+from algorithms.objects.helper import Logic
 from algorithms.objects.user import User
 from ortools.sat.python import cp_model  # type: ignore
 
@@ -40,6 +53,13 @@ def _join(items: list[str]) -> str:
     if len(items) <= 1:
         return "".join(items)
     return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _list(items: list[str]) -> str:
+    """Joins requirements with an Oxford comma, since items may themselves contain 'or'."""
+    if len(items) <= 2:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
 
 
 def _is_are(items: list[str]) -> str:
@@ -114,6 +134,75 @@ def diagnose_infeasibility(courses: list[Course], start: Tuple[int, int], end: T
 
     return problems
 
+
+def _missing_requirements(condition: Condition, user: User, others: list[Course]) -> Optional[list[str]]:
+    """
+    Explains which parts of `condition` can never be met, even if every course in
+    `others` were completed first. Returns None if it could be met.
+    Condition types this can't judge (exclusions, WAM, grades, cores) count as
+    satisfiable, so a course is never reported unless it is certainly impossible.
+    """
+    # pylint: disable=too-many-return-statements
+    if isinstance(condition, CompositeCondition):
+        if not condition.conditions:
+            return None
+        children = [_missing_requirements(child, user, others) for child in condition.conditions]
+        if condition.logic == Logic.AND:
+            missing = [item for child in children if child is not None for item in child]
+            return missing or None
+        if any(child is None for child in children):
+            return None
+        alternatives = [f"({' and '.join(child)})" if len(child) > 1 else child[0] for child in children if child]
+        if len(alternatives) == 1:
+            return alternatives
+        if len(alternatives) == 2:
+            return [f"either {alternatives[0]} or {alternatives[1]}"]
+        return [f"one of {', '.join(alternatives[:-1])} or {alternatives[-1]}"]
+    if isinstance(condition, (CourseCondition, CoreqCourseCondition)):
+        return None if user.has_taken_course(condition.course) else [condition.course]
+    if isinstance(condition, UOCCondition):
+        # mirrors the solver: only courses in the plan count, multiterm courses once per term
+        available = sum(course.uoc for course in others if condition.category.match_definition(course.name))
+        if available >= condition.uoc:
+            return None
+        category = re.sub(r"courses && ([A-Z]{4}) courses", r"\1 courses", str(condition.category))
+        in_category = "" if category == "all courses" else f" in {category}"
+        return [f"{condition.uoc} UOC{in_category} completed first (the rest of your plan has {available} UOC{in_category})"]
+    if isinstance(condition, ProgramCondition):
+        return None if condition.validate(user)[0] else [f"enrolment in program {condition.program}"]
+    if isinstance(condition, ProgramTypeCondition):
+        return None if condition.validate(user)[0] else [f"enrolment in a {condition.programType[0:4]} program"]
+    if isinstance(condition, SpecialisationCondition):
+        return None if condition.validate(user)[0] else [f"the {condition.specialisation} specialisation"]
+    return None
+
+
+def diagnose_prerequisites(courses: list[Course], user: User) -> list[str]:
+    """
+    Names unplanned courses whose prerequisites can't be met by the rest of the plan,
+    e.g. a capstone that needs 102 UOC when the whole plan has less than that.
+    """
+    problems: list[str] = []
+    seen: set[str] = set()
+    for course in courses:
+        if course.locked is not None or course.name in seen or course.condition is None:
+            continue  # the solver doesn't check prerequisites of courses already placed
+        seen.add(course.name)
+
+        others = [other for other in courses if other.name != course.name]
+        best_case = copy.copy(user)
+        best_case.courses = {other.name: (other.uoc, None) for other in others}
+        best_case.cur_courses = {}
+
+        missing = _missing_requirements(course.condition, best_case, others)
+        if missing:
+            problems.append(
+                f"{course.name}'s prerequisites can't be met by your plan: it needs {_list(missing)}. "
+                f"Add more courses to your planner, or unplan {course.name}."
+            )
+    return problems
+
+
 def autoplan(courses: list[Course], user: User, start: Tuple[int, int], end: Tuple[int, int], uoc_max: list[int]) -> list[Tuple[str, Tuple[int, int]]]:
     """
     given a list of courses, we will fill our terms in a valid ordering.
@@ -125,7 +214,7 @@ def autoplan(courses: list[Course], user: User, start: Tuple[int, int], end: Tup
         - the prerequisites are respected.
     """
     # pylint: disable=too-many-locals
-    problems = diagnose_infeasibility(courses, start, end, uoc_max)
+    problems = diagnose_infeasibility(courses, start, end, uoc_max) + diagnose_prerequisites(courses, user)
     if problems:
         raise AutoplanInfeasibleError(" ".join(problems))
 
