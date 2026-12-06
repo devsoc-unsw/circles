@@ -6,7 +6,7 @@ import {
   EyeFilled,
   QuestionCircleOutlined,
   SettingFilled,
-  ThunderboltOutlined,
+  ThunderboltFilled,
   UploadOutlined,
   WarningFilled
 } from '@ant-design/icons';
@@ -133,7 +133,7 @@ const OptionsHeader = () => {
               type="primary"
               onClick={() => setAutoplanOpen(true)}
               disabled={!canAutoplan}
-              icon={<ThunderboltOutlined />}
+              icon={<ThunderboltFilled />}
             >
               Autoplan
             </S.AutoplanButton>
