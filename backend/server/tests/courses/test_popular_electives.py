@@ -285,7 +285,7 @@ def test_guest_accounts_never_counted():
     clear()
     insert_setup_users(
         [make_setup_user("real", PROGRAM, SPECS, [E1])]
-        + [make_setup_user(f"g{i}", PROGRAM, SPECS, [], guest=True) for i in range(COHORT + 5)]
+        + [{**make_setup_user(f"g{i}", PROGRAM, SPECS, []), "guest": True} for i in range(COHORT + 5)]
     )
 
     from server.routers.courses import count_program_course_frequencies
