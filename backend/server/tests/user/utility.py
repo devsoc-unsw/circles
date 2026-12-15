@@ -41,7 +41,7 @@ from server.db.mongo.conn import usersCOL  # imported here: env hostnames are se
 
 
 def make_setup_user(uid: str, program_code: str, specs: list[str], taken_codes: list[str],
-                    share_course_data: bool | None = None) -> dict:
+                    share_course_data: bool | None = None, guest: bool = False) -> dict:
     """
     Return a minimal, schema-valid "setup" user document.
 
@@ -51,7 +51,8 @@ def make_setup_user(uid: str, program_code: str, specs: list[str], taken_codes: 
     aggregation counts.
 
     `share_course_data` sets the opt-out flag; None leaves it off the document
-    entirely, like users created before the flag existed.
+    entirely, like users created before the flag existed. Real (non-guest)
+    accounts by default, since guests are never counted.
     """
     settings: dict = {"showMarks": False, "hiddenYears": []}
     if share_course_data is not None:
@@ -59,7 +60,7 @@ def make_setup_user(uid: str, program_code: str, specs: list[str], taken_codes: 
     return {
         "uid": uid,
         "setup": True,
-        "guest": True,
+        "guest": guest,
         "degree": {"programCode": program_code, "specs": list(specs)},
         "courses": {
             code: {"code": code, "mark": None, "uoc": 6, "ignoreFromProgression": False}

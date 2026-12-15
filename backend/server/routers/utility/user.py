@@ -79,7 +79,7 @@ def get_setup_user(uid: str) -> Storage:
     return _nto_storage(data)
 
 # keep this private
-def set_user(uid: str, item: Storage, overwrite: bool = False):
+def set_user(uid: str, item: Storage, overwrite: bool = False, write_share_settings: bool = False):
     if not overwrite and udb.user_is_setup(uid):
         # TODO-OLLI(pm): get rid of the overwrite field when we get rid of this function all together
         print("Tried to overwrite existing user. Use overwrite=True to overwrite.")
@@ -91,7 +91,7 @@ def set_user(uid: str, item: Storage, overwrite: bool = False):
         degree=_otn_degree(item['degree']),
         planner=_otn_planner(item['planner']),
         settings=_otn_settings(item['settings']),
-    ))
+    ), write_share_settings=write_share_settings)
 
     assert res
 

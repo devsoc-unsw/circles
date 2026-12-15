@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { App, Button, Space } from 'antd';
-import { useDismissShareNoticeMutation } from 'utils/apiHooks/user';
+import { useDismissShareNoticeMutation, useSetShareCourseDataMutation } from 'utils/apiHooks/user';
 import useSettings from 'hooks/useSettings';
 
 const NOTICE_KEY = 'share-course-data-notice';
@@ -8,9 +8,11 @@ const NOTICE_KEY = 'share-course-data-notice';
 // One-time popup for accounts made before the setup step explained popularity
 // stats. New users already saw this in the degree wizard (shareNoticeSeen = true).
 const ShareDataNotice = () => {
-  const { notification } = App.useApp();
-  const { shareNoticeSeen, setShareCourseData } = useSettings();
-  const dismissMutation = useDismissShareNoticeMutation();
+  const { notification, message } = App.useApp();
+  const { shareNoticeSeen } = useSettings();
+  // mutate functions are stable, so the effect below does not re-run on every render
+  const { mutate: dismissNotice } = useDismissShareNoticeMutation();
+  const { mutate: setShareCourseData } = useSetShareCourseDataMutation();
   const shown = useRef(false);
 
   // If the user changes the setting somewhere else (Settings menu, another
@@ -23,14 +25,25 @@ const ShareDataNotice = () => {
     if (shareNoticeSeen || shown.current) return;
     shown.current = true;
 
-    let handled = false;
+    // Only close once the server has saved the choice. If saving fails, say so
+    // and keep the notice open so the user can try again.
+    let saving = false;
     const close = (share: boolean) => {
-      if (handled) return;
-      handled = true;
+      if (saving) return;
+      saving = true;
+      const options = {
+        onSuccess: () => {
+          notification.destroy(NOTICE_KEY);
+          if (!share) message.success('Sharing has been turned off');
+        },
+        onError: () => {
+          saving = false;
+          message.error("Couldn't save your choice. Please try again.");
+        }
+      };
       // Setting the value also marks the notice as seen on the server
-      if (share) dismissMutation.mutate();
-      else setShareCourseData(false);
-      notification.destroy(NOTICE_KEY);
+      if (share) dismissNotice(undefined, options);
+      else setShareCourseData(false, options);
     };
 
     notification.info({
@@ -62,7 +75,7 @@ const ShareDataNotice = () => {
       ),
       onClose: () => close(true)
     });
-  }, [shareNoticeSeen, notification, setShareCourseData, dismissMutation]);
+  }, [shareNoticeSeen, notification, message, dismissNotice, setShareCourseData]);
 
   return null;
 };
