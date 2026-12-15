@@ -75,7 +75,7 @@ def test_set_share_leaves_other_settings_alone():
 
 
 def test_set_share_requires_auth():
-    assert requests.put(SHARE_URL, json={"shareCourseData": False}).status_code in (401, 403)
+    assert requests.put(SHARE_URL, json={"shareCourseData": False}).status_code == 401
 
 
 def test_set_share_rejects_bad_body():
@@ -145,5 +145,25 @@ def test_set_share_also_marks_notice_seen():
     assert settings["shareCourseData"] is False
 
 
+def test_stale_save_cannot_turn_sharing_back_on():
+    """A planner save that read the user before the opt-out writes its old
+    settings back. The share fields must not be part of that write."""
+    import server.db.helpers.users as udb
+    from server.db.helpers.models import PartialUserStorage, UserStorage
+    clear()
+    headers = setup_user()
+    uid = usersCOL.find_one({})["uid"]
+    stale = udb.get_user(uid)
+    assert isinstance(stale, UserStorage) and stale.settings.shareCourseData is True
+
+    set_share(headers, False)
+    stale.settings.showMarks = True
+    assert udb.update_user(uid, PartialUserStorage(settings=stale.settings))
+
+    settings = get_settings(headers)
+    assert settings["shareCourseData"] is False
+    assert settings["showMarks"] is True
+
+
 def test_dismiss_requires_auth():
-    assert requests.post(f"{BASE}/user/settings/dismissShareNotice").status_code in (401, 403)
+    assert requests.post(f"{BASE}/user/settings/dismissShareNotice").status_code == 401

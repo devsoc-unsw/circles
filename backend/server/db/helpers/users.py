@@ -136,7 +136,12 @@ def update_user_settings(uid: str, data: UserSettingsStorage) -> bool:
 
     return res.matched_count == 1
 
-def update_user(uid: str, data: PartialUserStorage) -> bool:
+# Only written on purpose (setup, import, or the share endpoints). Ordinary
+# saves skip them, so a planner save that read the user before the opt-out
+# cannot write the old value back.
+SHARE_SETTINGS = ("shareCourseData", "shareNoticeSeen")
+
+def update_user(uid: str, data: PartialUserStorage, write_share_settings: bool = False) -> bool:
     # updates certain properties of the user
     # if enough are given, declares it as setup
     fields = { "courses", "degree", "planner", "settings" }
@@ -158,11 +163,31 @@ def update_user(uid: str, data: PartialUserStorage) -> bool:
         # enough to declare user as setup
         payload["setup"] = True
 
+    if "settings" in payload:
+        # Set each setting on its own so the fields left out keep their value
+        for key, value in payload.pop("settings").items():
+            if write_share_settings or key not in SHARE_SETTINGS:
+                payload[f"settings.{key}"] = value
+
     # if we have enough props to ensure setup, then we only need to find by uid,
     #   otherwise we need to make sure user is already setup
     res = usersCOL.update_one(
         { "uid": uid, "setup": True } if "setup" not in payload else { "uid": uid },
         { "$set": payload },
+        upsert=False,
+        hint=UID_INDEX_NAME,
+    )
+
+    return res.matched_count == 1
+
+def set_share_settings(uid: str, share_course_data: Optional[bool] = None) -> bool:
+    """Write only the share fields. Setting either one means the user has seen the notice."""
+    fields: dict = { "settings.shareNoticeSeen": True }
+    if share_course_data is not None:
+        fields["settings.shareCourseData"] = share_course_data
+    res = usersCOL.update_one(
+        { "uid": uid, "setup": True },
+        { "$set": fields },
         upsert=False,
         hint=UID_INDEX_NAME,
     )

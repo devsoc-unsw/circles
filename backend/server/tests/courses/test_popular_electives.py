@@ -30,12 +30,11 @@ SPECS = [SPEC]
 # Endpoint tests need a cohort at or above the floor, or they get an empty list.
 COHORT = MIN_POPULAR_SAMPLE
 
-# Genuine core/elective codes from the seeded handbook data; forced disjoint.
-_CORES = get_core_courses(PROGRAM, SPECS)
-_ELECTIVES = sorted(get_elective_courses(PROGRAM, SPECS))
-CORE = next(c for c in _CORES if c not in _ELECTIVES)
-ELECTIVES = [e for e in _ELECTIVES if e not in _CORES]
-E1, E2, E3 = ELECTIVES[0], ELECTIVES[1], ELECTIVES[2]
+# Hard-coded from the COMPA1 handbook data ("Core Courses" and "Computing
+# Electives"), not taken from the functions under test.
+CORE = "COMP1511"
+ELECTIVES = ["COMP2041", "COMP2111", "COMP3141", "COMP3311", "COMP3331", "COMP4128"]
+E1, E2, E3 = ELECTIVES[:3]
 
 
 def viewer_headers(program=PROGRAM, specs=None):
@@ -61,6 +60,14 @@ def by_code(body):
 
 
 # --- Classification: get_elective_courses excludes core + gen-ed -----------
+
+def test_fixture_codes_are_classified_as_expected():
+    electives = get_elective_courses(PROGRAM, SPECS)
+    assert CORE in get_core_courses(PROGRAM, SPECS)
+    assert CORE not in electives
+    assert set(ELECTIVES) <= electives
+    assert ELECTIVES == sorted(ELECTIVES)
+
 
 def test_elective_set_excludes_core_and_gened():
     electives = get_elective_courses(PROGRAM, SPECS)
@@ -134,7 +141,7 @@ def test_query_empty_when_no_users():
 
 def test_requires_login():
     clear()
-    assert requests.get(f"{BASE}/courses/popularElectives").status_code in (401, 403)
+    assert requests.get(f"{BASE}/courses/popularElectives").status_code == 401
 
 
 def test_old_probe_urls_are_gone():
@@ -270,6 +277,25 @@ def test_opted_out_users_excluded_from_counts_and_sample():
     assert sample_size == 5
     assert counts.get(E1) == 5
     assert E2 not in counts
+
+
+def test_guest_accounts_never_counted():
+    """Guests are free to make, so they must not be able to fill the group up
+    to the floor and expose a single real student's plan."""
+    clear()
+    insert_setup_users(
+        [make_setup_user("real", PROGRAM, SPECS, [E1])]
+        + [make_setup_user(f"g{i}", PROGRAM, SPECS, [], guest=True) for i in range(COHORT + 5)]
+    )
+
+    from server.routers.courses import count_program_course_frequencies
+    counts, sample_size = count_program_course_frequencies(PROGRAM, SPECS)
+    assert sample_size == 1
+    assert counts[E1] == 1
+
+    body = get_popular().json()
+    assert body["sampleSize"] == 0
+    assert body["popular"] == []
 
 
 def test_users_without_flag_are_counted():

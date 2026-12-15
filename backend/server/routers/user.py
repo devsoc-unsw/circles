@@ -109,7 +109,7 @@ def import_user(data: UserImport, uid: Annotated[str, Security(require_uid)]):
         settings.shareNoticeSeen = existing.settings.shareNoticeSeen
 
     user = PartialUserStorage(degree=data.degree, courses=userCourses, planner=data.planner, settings=settings)
-    if not udb.reset_user(uid) or not udb.update_user(uid, user):
+    if not udb.reset_user(uid) or not udb.update_user(uid, user, write_share_settings=True):
         raise HTTPException(status_code=500, detail="Failed to import user")
 
 @router.get("/data/all")
@@ -173,17 +173,15 @@ def set_share_course_data(body: ShareCourseData, uid: Annotated[str, Security(re
     stats. Sets the value rather than flipping it, so a repeated click or a
     second tab can never turn sharing back on by accident.
     """
-    user = get_setup_user(uid)
-    user['settings'].shareCourseData = body.shareCourseData
-    user['settings'].shareNoticeSeen = True  # changing it means they know about it
-    set_user(uid, user, True)
+    # Only these two fields are written, so nothing else can undo the choice
+    if not udb.set_share_settings(uid, body.shareCourseData):
+        raise HTTPException(status_code=403, detail="User must be setup to access this resource.")
 
 @router.post("/settings/dismissShareNotice")
 def dismiss_share_notice(uid: Annotated[str, Security(require_uid)]):
     """Record that the user has seen the one-time popularity stats notice."""
-    user = get_setup_user(uid)
-    user['settings'].shareNoticeSeen = True
-    set_user(uid, user, True)
+    if not udb.set_share_settings(uid):
+        raise HTTPException(status_code=403, detail="User must be setup to access this resource.")
 
 @router.post("/settings/hideYear")
 def hide_year(hidden: HiddenYear, uid: Annotated[str, Security(require_uid)]):
@@ -353,5 +351,5 @@ def setup_degree_wizard(wizard: DegreeWizardInfo, uid: Annotated[str, Security(r
                 'ignoreFromProgression': False
             }
 
-    set_user(uid, user, True)
+    set_user(uid, user, True, write_share_settings=True)
     return user
